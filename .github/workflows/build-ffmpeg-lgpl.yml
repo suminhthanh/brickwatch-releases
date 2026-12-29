@@ -1,0 +1,183 @@
+# Copy this workflow into the PUBLIC repository:
+#   suminhthanh/brickwatch-releases/.github/workflows/build-ffmpeg-lgpl.yml
+#
+# Security boundary:
+# - Runs on free public GitHub Actions minutes with ZERO signing secrets.
+# - Only triggered manually via workflow_dispatch (never pull_request).
+# - Builds pure LGPL-2.1-or-later FFmpeg ARM64 from official ffmpeg.org source
+#   and uploads the unsigned ZIP + SHA-256 to tag `ffmpeg-latest` (prerelease).
+# - After reviewing the output SHA-256, run the private repo workflow
+#   `.github/workflows/release-ffmpeg-runtime.yml` to audit & sign
+#   `runtime-ffmpeg-manifest.json` with ED25519_RELEASE_KEY.
+
+name: Build Minimal LGPL-2.1 FFmpeg (AArch64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: "Official FFmpeg version from ffmpeg.org (LGPL-2.1-or-later)"
+        required: true
+        default: "7.1.1"
+        type: string
+      ffmpeg_tarball_sha256:
+        description: "Expected SHA-256 of ffmpeg-<version>.tar.xz"
+        required: true
+        default: "733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1"
+        type: string
+      release_tag:
+        description: "Target prerelease tag"
+        required: true
+        default: "ffmpeg-latest"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ffmpeg-lgpl-arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install pinned Zig 0.13.0 and AArch64 strip tool
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz
+          echo "d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/zig-0.13.0
+          tar -xJf /tmp/zig.tar.xz -C /tmp/zig-0.13.0 --strip-components=1
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
+
+      - name: Download and verify official FFmpeg source tarball
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.ffmpeg_version }}"
+          URL="https://ffmpeg.org/releases/ffmpeg-${VER}.tar.xz"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "/tmp/ffmpeg-${VER}.tar.xz" "${URL}"
+          echo "${{ inputs.ffmpeg_tarball_sha256 }}  /tmp/ffmpeg-${VER}.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/ffmpeg-src
+          tar -xJf "/tmp/ffmpeg-${VER}.tar.xz" -C /tmp/ffmpeg-src --strip-components=1
+
+      - name: Cross-compile minimal static LGPL-2.1 FFmpeg (AArch64 Cortex-A53 musl)
+        run: |
+          set -euo pipefail
+          cat > /tmp/zig-cc-arm64 <<'SH'
+          #!/bin/sh
+          exec /tmp/zig-0.13.0/zig cc -target aarch64-linux-musl -mcpu=cortex_a53 "$@"
+          SH
+          cat > /tmp/zig-ar-arm64 <<'SH'
+          #!/bin/sh
+          exec /tmp/zig-0.13.0/zig ar "$@"
+          SH
+          cat > /tmp/zig-ranlib-arm64 <<'SH'
+          #!/bin/sh
+          exec /tmp/zig-0.13.0/zig ranlib "$@"
+          SH
+          chmod +x /tmp/zig-cc-arm64 /tmp/zig-ar-arm64 /tmp/zig-ranlib-arm64
+
+          cd /tmp/ffmpeg-src
+          # Pure LGPL-2.1-or-later minimal build: NO --enable-gpl, NO --enable-nonfree, NO --enable-version3.
+          ./configure \
+            --enable-cross-compile \
+            --arch=aarch64 \
+            --cpu=cortex-a53 \
+            --target-os=linux \
+            --cc=/tmp/zig-cc-arm64 \
+            --cxx=/tmp/zig-cc-arm64 \
+            --ld=/tmp/zig-cc-arm64 \
+            --ar=/tmp/zig-ar-arm64 \
+            --ranlib=/tmp/zig-ranlib-arm64 \
+            --strip=aarch64-linux-gnu-strip \
+            --extra-cflags="-Os -ffunction-sections -fdata-sections" \
+            --extra-ldflags="-static -Wl,--gc-sections" \
+            --pkg-config=false \
+            --enable-static \
+            --disable-shared \
+            --enable-small \
+            --enable-neon \
+            --enable-pthreads \
+            --enable-network \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-version3 \
+            --disable-debug \
+            --disable-doc \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-autodetect \
+            --disable-everything \
+            --enable-ffmpeg \
+            --enable-swscale \
+            --enable-swresample \
+            --enable-avfilter \
+            --enable-protocol=file,pipe,tcp,udp,rtp,rtsp,http,httpproxy \
+            --enable-demuxer=concat,rtsp,sdp,rtp,mpegts,matroska,mov,h264,hevc,mjpeg,mpjpeg,aac,pcm_mulaw,pcm_alaw,pcm_s16le \
+            --enable-muxer=rawvideo,mpegts,matroska,mp4,pcm_s16le \
+            --enable-decoder=h264,hevc,mjpeg,mpeg4,aac,pcm_mulaw,pcm_alaw,pcm_s16le,pcm_s16be,pcm_u8,adpcm_g722,adpcm_ima_wav,rawvideo \
+            --enable-encoder=rawvideo,pcm_s16le \
+            --enable-parser=h264,hevc,mjpeg,mpeg4video,aac,aac_latm \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null \
+            --enable-filter=fps,scale,pad,format,aformat,aresample,anull,null
+
+          make -j"$(nproc)" ffmpeg
+          aarch64-linux-gnu-strip --strip-all ffmpeg
+          file ffmpeg
+          ls -lh ffmpeg
+
+      - name: Package deterministic LGPL FFmpeg ZIP and verify AArch64 ELF
+        id: pkg
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.ffmpeg_version }}"
+          ART="ffmpeg-${VER}-aarch64-lgpl.zip"
+          mkdir -p dist
+          python3 - <<PY
+          import hashlib, stat, struct, zipfile
+          from pathlib import Path
+          raw = Path("/tmp/ffmpeg-src/ffmpeg").read_bytes()
+          assert raw[:6] == b"\x7fELF\x02\x01", "Not 64-bit LE ELF"
+          e_machine = struct.unpack_from("<H", raw, 18)[0]
+          assert e_machine == 183, f"Expected AArch64 (183), got {e_machine}"
+          assert b"--enable-gpl" not in raw, "Unexpected GPL build"
+          assert b"--enable-nonfree" not in raw, "Unexpected nonfree build"
+          lic = Path("/tmp/ffmpeg-src/COPYING.LGPLv2.1").read_bytes()
+          with zipfile.ZipFile("dist/${ART}", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              i1 = zipfile.ZipInfo("bin/ffmpeg", (2026, 12, 29, 0, 0, 0))
+              i1.create_system = 3
+              i1.external_attr = (stat.S_IFREG | 0o755) << 16
+              z.writestr(i1, raw, compress_type=zipfile.ZIP_DEFLATED)
+              i2 = zipfile.ZipInfo("LICENSE.LGPLv2.1.txt", (2026, 12, 29, 0, 0, 0))
+              i2.create_system = 3
+              i2.external_attr = (stat.S_IFREG | 0o644) << 16
+              z.writestr(i2, lic, compress_type=zipfile.ZIP_DEFLATED)
+          print(f"Packaged dist/${ART}: zip={Path('dist/${ART}').stat().st_size} bytes, elf={len(raw)} bytes")
+          PY
+          (cd dist && sha256sum "${ART}" > "${ART}.sha256")
+          SHA="$(awk '{print $1}' "dist/${ART}.sha256")"
+          echo "archive_name=${ART}" >> "$GITHUB_OUTPUT"
+          echo "archive_sha256=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned LGPL FFmpeg ZIP to prerelease tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          VER="${{ inputs.ffmpeg_version }}"
+          ART="${{ steps.pkg.outputs.archive_name }}"
+          SHA="${{ steps.pkg.outputs.archive_sha256 }}"
+          NOTES="Minimal static FFmpeg ${VER} (AArch64 Cortex-A53, pure LGPL-2.1-or-later, no GPL/nonfree components). Official source: https://ffmpeg.org/releases/ffmpeg-${VER}.tar.xz (SHA-256: ${{ inputs.ffmpeg_tarball_sha256 }}). Archive SHA-256: ${SHA}. Next step: run private release-ffmpeg-runtime.yml to sign runtime-ffmpeg-manifest.json."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist/${ART}" "dist/${ART}.sha256" --clobber
+            gh release edit "${TAG}" --title "FFmpeg ${VER} Runtime (AArch64 LGPL-2.1)" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" "dist/${ART}" "dist/${ART}.sha256" \
+              --title "FFmpeg ${VER} Runtime (AArch64 LGPL-2.1)" \
+              --notes "${NOTES}" \
+              --prerelease
+          fi
+          {
+            echo "### FFmpeg LGPL-2.1 Build Complete"
+            echo "- **Archive:** \`${ART}\`"
+            echo "- **Archive SHA-256:** \`${SHA}\`"
+            echo "- **Next step:** Run \`release-ffmpeg-runtime.yml\` in the private BrickWatch repo with \`ffmpeg_version=${VER}\` and \`expected_archive_sha256=${SHA}\`."
+          } >> "$GITHUB_STEP_SUMMARY"
