@@ -172,11 +172,13 @@ jobs:
           ART="${{ steps.pkg.outputs.archive_name }}"
           SHA="${{ steps.pkg.outputs.archive_sha256 }}"
           NOTES="Minimal static FFmpeg ${VER} (AArch64 Cortex-A53, pure LGPL-2.1-or-later, no GPL/nonfree components). Official source: https://ffmpeg.org/releases/ffmpeg-${VER}.tar.xz (SHA-256: ${{ inputs.ffmpeg_tarball_sha256 }}). Archive SHA-256: ${SHA}. Next step: run private release-ffmpeg-runtime.yml to sign runtime-ffmpeg-manifest.json."
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "dist/${ART}" "dist/${ART}.sha256" --clobber
-            gh release edit "${TAG}" --title "FFmpeg ${VER} Runtime (AArch64 LGPL-2.1)" --notes "${NOTES}"
+          REPO="${{ github.repository }}"
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist/${ART}" "dist/${ART}.sha256" --repo "${REPO}" --clobber
+            gh release edit "${TAG}" --repo "${REPO}" --title "FFmpeg ${VER} Runtime (AArch64 LGPL-2.1)" --notes "${NOTES}"
           else
             gh release create "${TAG}" "dist/${ART}" "dist/${ART}.sha256" \
+              --repo "${REPO}" \
               --title "FFmpeg ${VER} Runtime (AArch64 LGPL-2.1)" \
               --notes "${NOTES}" \
               --prerelease
