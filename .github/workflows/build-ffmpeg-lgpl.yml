@@ -64,6 +64,10 @@ jobs:
           #!/bin/sh
           exec /tmp/zig-0.13.0/zig cc -target aarch64-linux-musl -mcpu=cortex_a53 "$@"
           SH
+          cat > /tmp/zig-cxx-arm64 <<'SH'
+          #!/bin/sh
+          exec /tmp/zig-0.13.0/zig c++ -target aarch64-linux-musl -mcpu=cortex_a53 "$@"
+          SH
           cat > /tmp/zig-ar-arm64 <<'SH'
           #!/bin/sh
           exec /tmp/zig-0.13.0/zig ar "$@"
@@ -72,23 +76,24 @@ jobs:
           #!/bin/sh
           exec /tmp/zig-0.13.0/zig ranlib "$@"
           SH
-          chmod +x /tmp/zig-cc-arm64 /tmp/zig-ar-arm64 /tmp/zig-ranlib-arm64
+          chmod +x /tmp/zig-cc-arm64 /tmp/zig-cxx-arm64 /tmp/zig-ar-arm64 /tmp/zig-ranlib-arm64
 
           cd /tmp/ffmpeg-src
           # Pure LGPL-2.1-or-later minimal build: NO --enable-gpl, NO --enable-nonfree, NO --enable-version3.
+          # Note: Do not pass --cpu=cortex-a53 because Zig requires -mcpu=cortex_a53 (already in wrapper).
           ./configure \
             --enable-cross-compile \
             --arch=aarch64 \
-            --cpu=cortex-a53 \
             --target-os=linux \
             --cc=/tmp/zig-cc-arm64 \
-            --cxx=/tmp/zig-cc-arm64 \
+            --cxx=/tmp/zig-cxx-arm64 \
             --ld=/tmp/zig-cc-arm64 \
             --ar=/tmp/zig-ar-arm64 \
             --ranlib=/tmp/zig-ranlib-arm64 \
+            --nm=aarch64-linux-gnu-nm \
             --strip=aarch64-linux-gnu-strip \
             --extra-cflags="-Os -ffunction-sections -fdata-sections" \
-            --extra-ldflags="-static -Wl,--gc-sections" \
+            --extra-ldflags="-Wl,--gc-sections" \
             --pkg-config=false \
             --enable-static \
             --disable-shared \
@@ -116,7 +121,8 @@ jobs:
             --enable-encoder=rawvideo,pcm_s16le \
             --enable-parser=h264,hevc,mjpeg,mpeg4video,aac,aac_latm \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,null \
-            --enable-filter=fps,scale,pad,format,aformat,aresample,anull,null
+            --enable-filter=fps,scale,pad,format,aformat,aresample,anull,null \
+            || { tail -n 60 ffbuild/config.log; exit 1; }
 
           make -j"$(nproc)" ffmpeg
           aarch64-linux-gnu-strip --strip-all ffmpeg
